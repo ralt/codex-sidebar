@@ -21,6 +21,7 @@
           (codex-sidebar--starting nil)
           (codex-sidebar--expanded nil) (codex-sidebar--selected nil)
           (codex-sidebar--state-loaded nil) (codex-sidebar--refresh-timer nil)
+          (codex-sidebar--render-timer nil)
           (codex-sidebar--refreshing nil) (codex-sidebar--generation 0)
           (projectile-known-projects nil)
           (projectile-known-projects-on-file nil)
@@ -31,6 +32,7 @@
          (delete-process codex-sidebar--process))
        (maphash (lambda (_id pending) (cancel-timer (nth 2 pending))) codex-sidebar--pending)
        (when (timerp codex-sidebar--refresh-timer) (cancel-timer codex-sidebar--refresh-timer))
+       (when (timerp codex-sidebar--render-timer) (cancel-timer codex-sidebar--render-timer))
        (when (get-buffer "*Codex*") (kill-buffer "*Codex*"))
        (delete-directory directory t))))
 
@@ -213,6 +215,86 @@
         (goto-char (point-min)) (search-forward "A title") (beginning-of-line)
         (codex-sidebar--render)
         (should (equal "thread-1" (plist-get (codex-sidebar--entry) :id)))))))
+
+(ert-deftest codex-sidebar-refresh-preserves-duplicate-chat-and-scroll ()
+  (codex-sidebar-test--isolated
+    (let* ((root (file-name-as-directory directory))
+           (codex-sidebar--status "12 chats"))
+      (setq codex-sidebar--threads
+            (cl-loop for i from 1 to 12
+                     collect (codex-sidebar-test--thread
+                              (format "thread-%d" i) root (format "Chat %d" i)))
+            codex-sidebar--expanded (list root))
+      (save-window-excursion
+        (switch-to-buffer (get-buffer-create "*Codex*"))
+        (codex-sidebar-mode)
+        (codex-sidebar--render)
+        ;; Select the project copy, below the Recent chats copy.
+        (goto-char (point-max))
+        (search-backward "Chat 6")
+        (forward-char 3)
+        (set-window-start (selected-window) (line-beginning-position -2) t)
+        (let ((line (line-number-at-pos))
+              (column (current-column))
+              (start-line (line-number-at-pos (window-start))))
+          (dolist (status '("Loading history…" "12 chats"))
+            (setq codex-sidebar--status status)
+            (codex-sidebar--render)
+            (should (= (line-number-at-pos) line))
+            (should (= (current-column) column))
+            (should (= (line-number-at-pos (window-start)) start-line))
+            (should (equal "thread-6" (plist-get (codex-sidebar--entry) :id)))))))))
+
+(ert-deftest codex-sidebar-refresh-preserves-heading-position ()
+  (codex-sidebar-test--isolated
+    (with-current-buffer (get-buffer-create "*Codex*")
+      (codex-sidebar-mode)
+      (codex-sidebar--render)
+      (goto-char (point-min))
+      (search-forward "Projects")
+      (let ((position (point)))
+        (codex-sidebar--render)
+        (should (= (point) position))))))
+
+(ert-deftest codex-sidebar-history-refresh-waits-for-idle-before-rendering ()
+  (codex-sidebar-test--isolated
+    (get-buffer-create "*Codex*")
+    (let (response idle-callback rendered)
+      (cl-letf (((symbol-function 'codex-sidebar--request)
+                 (lambda (_method _params success &optional _failure)
+                   (setq response success)))
+                ((symbol-function 'codex-sidebar--render)
+                 (lambda () (setq rendered t)))
+                ((symbol-function 'run-with-idle-timer)
+                 (lambda (seconds repeat callback &rest _args)
+                   (should (= seconds .3))
+                   (should-not repeat)
+                   (setq idle-callback callback))))
+        (codex-sidebar-refresh)
+        (should-not rendered)
+        (funcall response (codex-sidebar-test--object "data" nil))
+        (should-not rendered)
+        (should idle-callback)
+        (funcall idle-callback)
+        (should rendered)))))
+
+(ert-deftest codex-sidebar-render-resolves-each-directory-once ()
+  (codex-sidebar-test--isolated
+    (let* ((root (file-name-as-directory directory))
+           (resolve (symbol-function 'file-truename))
+           (calls 0))
+      (setq codex-sidebar--threads
+            (cl-loop for i from 1 to 20
+                     collect (codex-sidebar-test--thread (number-to-string i) root "Chat"))
+            codex-sidebar--expanded (list root))
+      (with-current-buffer (get-buffer-create "*Codex*")
+        (codex-sidebar-mode)
+        (cl-letf (((symbol-function 'file-truename)
+                   (lambda (path &rest args)
+                     (when (equal path root) (cl-incf calls))
+                     (apply resolve path args))))
+          (codex-sidebar--render)
+          (should (= calls 1)))))))
 
 (ert-deftest codex-sidebar-running-chat-reuses-the-same-terminal ()
   (codex-sidebar-test--isolated

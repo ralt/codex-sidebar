@@ -68,6 +68,7 @@ By default, register its Git repository in Projectile's known projects."
 (defvar codex-sidebar--status "Not connected")
 (defvar codex-sidebar--refreshing nil)
 (defvar codex-sidebar--refresh-timer nil)
+(defvar codex-sidebar--render-timer nil)
 (defvar codex-sidebar--last-refresh 0)
 (defvar-local codex-sidebar-thread-id nil)
 (defvar-local codex-sidebar-project-root nil)
@@ -76,10 +77,19 @@ By default, register its Git repository in Projectile's known projects."
   "Read KEY from a JSON OBJECT."
   (and (hash-table-p object) (gethash key object)))
 
+(defvar codex-sidebar--directory-cache nil
+  "Directory cache bound for the duration of a sidebar render.")
+
 (defun codex-sidebar--directory (directory)
   "Return a canonical local DIRECTORY, including a trailing slash."
   (when (file-remote-p directory) (user-error "Codex sidebar currently supports local directories"))
-  (file-name-as-directory (file-truename (expand-file-name directory))))
+  (or (and codex-sidebar--directory-cache
+           (gethash directory codex-sidebar--directory-cache))
+      (let ((root (file-name-as-directory (file-truename (expand-file-name directory)))))
+        (when codex-sidebar--directory-cache
+          (puthash directory root codex-sidebar--directory-cache)
+          (puthash root root codex-sidebar--directory-cache))
+        root)))
 
 (defun codex-sidebar--context ()
   "Return the current Projectile project, or a temporary directory project."
@@ -362,7 +372,6 @@ By default, register its Git repository in Projectile's known projects."
   (interactive)
   (setq codex-sidebar--refreshing t codex-sidebar--status "Loading history…"
         codex-sidebar--last-refresh (float-time))
-  (codex-sidebar--render)
   (let ((generation (cl-incf codex-sidebar--generation)))
     (codex-sidebar--fetch-page generation nil nil)))
 
@@ -393,9 +402,18 @@ By default, register its Git repository in Projectile's known projects."
                   codex-sidebar--drafts))
            (setq codex-sidebar--threads (append codex-sidebar--drafts threads) codex-sidebar--refreshing nil
                  codex-sidebar--status (format "%d chats%s" (length threads) (if next " (history limit reached)" "")))
-           (codex-sidebar--render)))))
+           (codex-sidebar--schedule-render)))))
    (lambda (error-text)
      (when (= generation codex-sidebar--generation) (codex-sidebar--error error-text)))))
+
+(defun codex-sidebar--schedule-render ()
+  "Apply history updates after navigation has been idle for a moment."
+  (when (and (get-buffer "*Codex*") (not (timerp codex-sidebar--render-timer)))
+    (setq codex-sidebar--render-timer
+          (run-with-idle-timer .3 nil
+           (lambda ()
+             (setq codex-sidebar--render-timer nil)
+             (codex-sidebar--render))))))
 
 (defun codex-sidebar--schedule-refresh ()
   (unless (timerp codex-sidebar--refresh-timer)
@@ -440,8 +458,8 @@ By default, register its Git repository in Projectile's known projects."
 
 (defun codex-sidebar--all-projects ()
   (let ((projects (copy-sequence codex-sidebar--projects)))
-    (dolist (root (append projectile-known-projects
-                          (mapcar #'codex-sidebar--thread-root codex-sidebar--threads)))
+    (dolist (root (delete-dups (append projectile-known-projects
+                                     (mapcar #'codex-sidebar--thread-root codex-sidebar--threads))))
       (when (and (stringp root) (not (file-remote-p root)) (file-directory-p root))
         (let ((directory (codex-sidebar--directory root)))
           (unless (cl-find directory projects :key (lambda (p) (plist-get p :root)) :test #'equal)
@@ -472,28 +490,52 @@ By default, register its Git repository in Projectile's known projects."
 (defun codex-sidebar--render ()
   (when-let ((buffer (get-buffer "*Codex*")))
     (with-current-buffer buffer
-      (let ((inhibit-read-only t) (old-key (codex-sidebar--entry-key (codex-sidebar--entry)))
-            (position nil))
+      (let* ((inhibit-read-only t)
+             (codex-sidebar--directory-cache (make-hash-table :test #'equal))
+             (projects (codex-sidebar--all-projects))
+             (old-entry (codex-sidebar--entry))
+             (old-key (and old-entry (codex-sidebar--entry-key old-entry)))
+             (old-line (line-number-at-pos))
+             (old-column (current-column))
+             (windows (mapcar (lambda (window)
+                                (cons window (- (line-number-at-pos (window-start window))
+                                                old-line)))
+                              (get-buffer-window-list buffer nil t)))
+             (position nil)
+             (distance nil))
         (erase-buffer)
         (insert (propertize "Codex\n" 'face 'bold)
                 (propertize (concat codex-sidebar--status "\n\n") 'face 'shadow))
         (insert (propertize "Current project\n" 'face 'bold))
-        (dolist (project (codex-sidebar--all-projects))
+        (dolist (project projects)
           (when (equal (plist-get project :root) codex-sidebar--selected)
             (codex-sidebar--project-rows project)))
         (insert (propertize "\nRecent chats\n" 'face 'bold))
         (dolist (thread (seq-take codex-sidebar--threads codex-sidebar-recent-count))
           (codex-sidebar--thread-row thread))
         (insert (propertize "\nProjects\n" 'face 'bold))
-        (dolist (project (codex-sidebar--all-projects))
+        (dolist (project projects)
           (unless (equal (plist-get project :root) codex-sidebar--selected)
             (codex-sidebar--project-rows project)))
         (insert (propertize "\nn new  RET open  TAB fold\ng refresh  / search  p project\nr rename  a archive  q hide\n" 'face 'shadow))
         (goto-char (point-min))
-        (while (and (not position) (not (eobp)))
-          (when (equal old-key (codex-sidebar--entry-key (codex-sidebar--entry))) (setq position (point)))
+        (while (not (eobp))
+          ;; A chat can occur in both Recent chats and an expanded project.
+          ;; Restore the closest occurrence instead of always the first one.
+          (when (and old-key
+                     (equal old-key (codex-sidebar--entry-key (codex-sidebar--entry))))
+            (let ((candidate-distance (abs (- (line-number-at-pos) old-line))))
+              (when (or (null distance) (< candidate-distance distance))
+                (setq position (point) distance candidate-distance))))
           (forward-line 1))
-        (goto-char (or position (point-min)))))))
+        (goto-char (point-min))
+        (if position (goto-char position) (forward-line (1- old-line)))
+        (move-to-column old-column)
+        (dolist (saved windows)
+          (let ((start (save-excursion
+                         (forward-line (cdr saved))
+                         (line-beginning-position))))
+            (set-window-start (car saved) start t)))))))
 
 (defun codex-sidebar--show ()
   (let ((buffer (get-buffer-create "*Codex*")))
