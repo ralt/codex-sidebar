@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="tile" x1="0" x2=".8" y1="0" y2="1">
+      <stop stop-color="#4031b8"/>
+      <stop offset=".55" stop-color="#2c55d6"/>
+      <stop offset="1" stop-color="#098cbf"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#221e72"/>
+      <stop offset="1" stop-color="#101e50"/>
+    </linearGradient>
+    <linearGradient id="rail" x1=".25" x2=".75" y1="0" y2="1">
+      <stop stop-color="#e3feff"/>
+      <stop offset="1" stop-color="#51ebff"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" x2=".4" y1="0" y2="1">
+      <stop stop-color="#c6dfff" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#8be1ff" stop-opacity=".2"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="111" width="824" height="824" rx="195" fill="#101340" opacity=".17"/>
+  <rect x="102" y="102" width="820" height="820" rx="192" fill="url(#tile)" stroke="url(#edge)" stroke-width="6"/>
+  <rect x="213" y="264" width="598" height="505" rx="90" fill="url(#panel)" stroke="url(#edge)" stroke-width="7"/>
+  <path d="M303 261h62v511h-62q-93 0-93-93V354q0-93 93-93Z" fill="url(#rail)"/>
+  <path d="m475 404 111 111-111 111" fill="none" stroke="white" stroke-width="65" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M605 630h96" stroke="#86f6ff" stroke-width="54" stroke-linecap="round"/>
+</svg>
